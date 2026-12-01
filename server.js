@@ -3197,12 +3197,17 @@ app.get("/dignity-score", (req, res) => {
     if (!planet) {
       return res.status(400).json({ error: "Planet name required" });
     }
-    
+
+    // The dignity tables are keyed 'Mars', 'Scorpio'. Accept any case, so that
+    // 'mars' is not scored as an unknown body with no dignities at all.
+    const titleCase = (s) => String(s).trim().toLowerCase().replace(/\b[a-z]/g, (c) => c.toUpperCase());
+    const planetName = titleCase(planet);
+
     let lon;
     if (longitude) {
       lon = parseFloat(longitude);
     } else if (sign && degree) {
-      const signIndex = SIGNS.indexOf(sign);
+      const signIndex = SIGNS.indexOf(titleCase(sign));
       if (signIndex === -1) {
         return res.status(400).json({ error: "Invalid sign name" });
       }
@@ -3212,7 +3217,7 @@ app.get("/dignity-score", (req, res) => {
     }
     
     const isDayChart = isDaySect === "true" || isDaySect === true;
-    const dignities = calculateDignities(planet, lon, isDayChart);
+    const dignities = calculateDignities(planetName, lon, isDayChart);
     
     res.json(dignities);
     
