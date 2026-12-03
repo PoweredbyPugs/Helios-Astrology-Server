@@ -797,14 +797,14 @@ app.get("/moon-now", (req, res) => {
   const jd = sweph.julday(yearUTC, monthUTC, dayUTC, hourUTC, sweph.constants.SE_GREG_CAL);
   const flags = sweph.constants.SEFLG_SWIEPH;
 
-  const moonResult = sweph.calc(jd, sweph.constants.SE_MOON, flags);
+  const moonResult = sweph.calc_ut(jd, sweph.constants.SE_MOON, flags);
   if (!moonResult || (moonResult.flag !== 0 && moonResult.flag !== 2)) {
     return res.json({ error: moonResult?.error || "Moon calc error" });
   }
   const moonLon = moonResult.data[0]; // ecliptic longitude
 
   // 4) Calculate the Sun
-  const sunResult = sweph.calc(jd, sweph.constants.SE_SUN, flags);
+  const sunResult = sweph.calc_ut(jd, sweph.constants.SE_SUN, flags);
   if (!sunResult || (sunResult.flag !== 0 && sunResult.flag !== 2)) {
     return res.json({ error: sunResult?.error || "Sun calc error" });
   }
@@ -902,7 +902,7 @@ app.get("/planets-now", (req, res) => {
 
     // 6) Calculate positions for all planets
     const planetaryPositions = planets.map(planet => {
-      const result = sweph.calc(jd, planet.id, flags);
+      const result = sweph.calc_ut(jd, planet.id, flags);
       
       if (!result || (result.flag !== 0 && result.flag !== 2)) {
         console.error(`Error calculating ${planet.name}: ${result?.error || "unknown error"}`);
@@ -1083,14 +1083,14 @@ function getMoonPhaseForDate(dateTime) {
   const flags = sweph.constants.SEFLG_SWIEPH;
   
   // Calculate Moon position
-  const moonResult = sweph.calc(jd, sweph.constants.SE_MOON, flags);
+  const moonResult = sweph.calc_ut(jd, sweph.constants.SE_MOON, flags);
   if (!moonResult || (moonResult.flag !== 0 && moonResult.flag !== 2)) {
     throw new Error(moonResult?.error || "Moon calc error");
   }
   const moonLon = moonResult.data[0]; // ecliptic longitude
   
   // Calculate Sun position
-  const sunResult = sweph.calc(jd, sweph.constants.SE_SUN, flags);
+  const sunResult = sweph.calc_ut(jd, sweph.constants.SE_SUN, flags);
   if (!sunResult || (sunResult.flag !== 0 && sunResult.flag !== 2)) {
     throw new Error(sunResult?.error || "Sun calc error");
   }
@@ -1182,7 +1182,7 @@ function isMajorPhase(phaseName) {
 // Daily motion in longitude (degrees per day). Swiss Ephemeris only fills the
 // speed fields when SEFLG_SPEED is requested; without it data[3] is always 0.
 function lonSpeed(planetId, julianDay) {
-  const result = sweph.calc(
+  const result = sweph.calc_ut(
     julianDay,
     planetId,
     sweph.constants.SEFLG_SWIEPH | sweph.constants.SEFLG_SPEED
@@ -1229,7 +1229,7 @@ app.get("/sun-degree", (req, res) => {
       const d = moment(now).add(i, "days");
       const jd = sweph.julday(d.utc().year(), d.utc().month() + 1, d.utc().date(),
         d.utc().hour() + d.utc().minute() / 60, sweph.constants.SE_GREG_CAL);
-      const lon = sweph.calc(jd, sweph.constants.SE_SUN, sweph.constants.SEFLG_SWIEPH).data[0];
+      const lon = sweph.calc_ut(jd, sweph.constants.SE_SUN, sweph.constants.SEFLG_SWIEPH).data[0];
 
       if (prevLon !== null) {
         const crossed = targetLon < 30
@@ -1251,7 +1251,7 @@ app.get("/sun-degree", (req, res) => {
       const mid = moment(crossLo).add(crossHi.diff(crossLo) / 2, "ms");
       const jd = sweph.julday(mid.utc().year(), mid.utc().month() + 1, mid.utc().date(),
         mid.utc().hour() + mid.utc().minute() / 60 + mid.utc().second() / 3600, sweph.constants.SE_GREG_CAL);
-      const lon = sweph.calc(jd, sweph.constants.SE_SUN, sweph.constants.SEFLG_SWIEPH).data[0];
+      const lon = sweph.calc_ut(jd, sweph.constants.SE_SUN, sweph.constants.SEFLG_SWIEPH).data[0];
 
       const past = targetLon < 30 ? (lon >= targetLon && lon < 60) : (lon >= targetLon);
       if (past) { crossHi = mid; } else { crossLo = mid; }
@@ -1583,7 +1583,7 @@ app.get("/planetary-retrogrades", (req, res) => {
 
     // Check each planet's current retrograde status
     for (const planet of planets) {
-      const result = sweph.calc(jd, planet.id, flags);
+      const result = sweph.calc_ut(jd, planet.id, flags);
       if (!result || (result.flag !== 0 && result.flag !== 2)) {
         console.error(`Error calculating ${planet.name}: ${result?.error || "unknown error"}`);
         continue;
@@ -1636,7 +1636,7 @@ app.get("/planetary-retrogrades", (req, res) => {
 
         // Check each planet at this time
         for (const planet of planets) {
-          const result = sweph.calc(jdCheck, planet.id, flags);
+          const result = sweph.calc_ut(jdCheck, planet.id, flags);
           if (!result || (result.flag !== 0 && result.flag !== 2)) {
             continue;
           }
@@ -1739,7 +1739,7 @@ app.get("/daily-transits", (req, res) => {
       }
 
       // Current position
-      const currentResult = sweph.calc(jdNow, planetConstant, flags);
+      const currentResult = sweph.calc_ut(jdNow, planetConstant, flags);
       if (currentResult && (currentResult.flag === 0 || currentResult.flag === 2)) {
         currentPositions[planetName] = {
           degrees: currentResult.data[0],
@@ -1751,7 +1751,7 @@ app.get("/daily-transits", (req, res) => {
       }
 
       // Yesterday position
-      const yesterdayResult = sweph.calc(jdYesterday, planetConstant, flags);
+      const yesterdayResult = sweph.calc_ut(jdYesterday, planetConstant, flags);
       if (yesterdayResult && (yesterdayResult.flag === 0 || yesterdayResult.flag === 2)) {
         yesterdayPositions[planetName] = {
           degrees: yesterdayResult.data[0]
@@ -2200,7 +2200,7 @@ app.get("/aspects-now", (req, res) => {
     const planetaryPositions = [];
     
     for (const planet of planets) {
-      const result = sweph.calc(jd, planet.id, flags);
+      const result = sweph.calc_ut(jd, planet.id, flags);
       
       if (!result || (result.flag !== 0 && result.flag !== 2)) {
         console.error(`Error calculating ${planet.name}: ${result?.error || "unknown error"}`);
@@ -2378,7 +2378,7 @@ app.get("/void-of-course-moons", (req, res) => {
     
     // Helper: get Moon position
     function getMoonPosition(jd) {
-      const result = sweph.calc(jd, sweph.constants.SE_MOON, flags);
+      const result = sweph.calc_ut(jd, sweph.constants.SE_MOON, flags);
       if (!result || (result.flag !== 0 && result.flag !== 2)) return null;
       const lon = result.data[0];
       const signIndex = Math.floor((lon % 360) / 30);
@@ -2388,7 +2388,7 @@ app.get("/void-of-course-moons", (req, res) => {
     // Helper: check if Moon is making an applying aspect
     function checkMoonAspects(jd, moonLon) {
       for (const planet of planets) {
-        const planetResult = sweph.calc(jd, planet.id, flags);
+        const planetResult = sweph.calc_ut(jd, planet.id, flags);
         if (!planetResult || (planetResult.flag !== 0 && planetResult.flag !== 2)) continue;
         const planetLon = planetResult.data[0];
         
@@ -2600,7 +2600,7 @@ app.get("/planetary-ingresses", (req, res) => {
       
       // Check each planet
       for (const planet of planets) {
-        const result = sweph.calc(jd, planet.id, flags);
+        const result = sweph.calc_ut(jd, planet.id, flags);
         if (!result || (result.flag !== 0 && result.flag !== 2)) {
           continue;
         }
@@ -2679,14 +2679,14 @@ app.get("/moon-for-date", (req, res) => {
     const flags = sweph.constants.SEFLG_SWIEPH;
     
     // Calculate Moon position
-    const moonResult = sweph.calc(jd, sweph.constants.SE_MOON, flags);
+    const moonResult = sweph.calc_ut(jd, sweph.constants.SE_MOON, flags);
     if (!moonResult || (moonResult.flag !== 0 && moonResult.flag !== 2)) {
       return res.json({ error: moonResult?.error || "Moon calc error" });
     }
     const moonLon = moonResult.data[0]; // ecliptic longitude
     
     // Calculate Sun position
-    const sunResult = sweph.calc(jd, sweph.constants.SE_SUN, flags);
+    const sunResult = sweph.calc_ut(jd, sweph.constants.SE_SUN, flags);
     if (!sunResult || (sunResult.flag !== 0 && sunResult.flag !== 2)) {
       return res.json({ error: sunResult?.error || "Sun calc error" });
     }
@@ -2845,7 +2845,7 @@ app.get("/planetary-stations", (req, res) => {
       
       // Check each planet
       for (const planet of planets) {
-        const result = sweph.calc(jd, planet.id, flags);
+        const result = sweph.calc_ut(jd, planet.id, flags);
         if (!result || (result.flag !== 0 && result.flag !== 2)) {
           continue;
         }
@@ -3057,7 +3057,7 @@ app.get("/important-transits", (req, res) => {
       const positions = [];
       
       for (const planet of planets) {
-        const result = sweph.calc(jd, planet.id, flags);
+        const result = sweph.calc_ut(jd, planet.id, flags);
         if (!result || (result.flag !== 0 && result.flag !== 2)) {
           continue;
         }
@@ -3250,7 +3250,7 @@ app.get("/current-dignities", (req, res) => {
     const ascLongitude = houses.data.points[0];
     
     // Get Sun position for sect
-    const sunResult = sweph.calc(jd, sweph.constants.SE_SUN, flags);
+    const sunResult = sweph.calc_ut(jd, sweph.constants.SE_SUN, flags);
     const sunLongitude = sunResult.data[0];
     
     const sect = calculateSect(sunLongitude, ascLongitude);
@@ -3267,7 +3267,7 @@ app.get("/current-dignities", (req, res) => {
     ];
     
     const dignityResults = planets.map(planet => {
-      const result = sweph.calc(jd, planet.id, flags);
+      const result = sweph.calc_ut(jd, planet.id, flags);
       const longitude = result.data[0];
       const dignities = calculateDignities(planet.name, longitude, sect.isDaySect);
       const sectStatus = getPlanetSectStatus(planet.name, sect);
@@ -3331,7 +3331,7 @@ app.post("/generate-chart", (req, res) => {
     const mcLongitude = houses.data.points[1];
     
     // Get Sun position for sect
-    const sunResult = sweph.calc(jd, sweph.constants.SE_SUN, flags);
+    const sunResult = sweph.calc_ut(jd, sweph.constants.SE_SUN, flags);
     const sunLongitude = sunResult.data[0];
     
     const sect = calculateSect(sunLongitude, ascLongitude);
@@ -3353,7 +3353,7 @@ app.post("/generate-chart", (req, res) => {
     ];
     
     const planets = planetDefs.map(planet => {
-      const result = sweph.calc(jd, planet.id, flags);
+      const result = sweph.calc_ut(jd, planet.id, flags);
       const lon = result.data[0];
       const speed = lonSpeed(planet.id, jd);
       const sign = getSignFromLongitude(lon);
@@ -3420,7 +3420,7 @@ app.post("/generate-chart", (req, res) => {
     const depositors = calculateDepositorChain(traditionalPositions);
     
     // Calculate Lot of Fortune and Spirit
-    const moonResult = sweph.calc(jd, sweph.constants.SE_MOON, flags);
+    const moonResult = sweph.calc_ut(jd, sweph.constants.SE_MOON, flags);
     const moonLongitude = moonResult.data[0];
     
     let fortuneLon, spiritLon;
@@ -3860,7 +3860,7 @@ app.get("/transits/:name/now", (req, res) => {
     const transits = [];
     
     const currentPositions = transitPlanets.map(tp => {
-      const result = sweph.calc(jd, tp.id, flags);
+      const result = sweph.calc_ut(jd, tp.id, flags);
       return {
         name: tp.name,
         longitude: result.data[0],
@@ -4042,7 +4042,7 @@ app.get("/transits/:name/summary", (req, res) => {
     const majorTransits = [];
     
     for (const tp of outerPlanets) {
-      const result = sweph.calc(jd, tp.id, flags);
+      const result = sweph.calc_ut(jd, tp.id, flags);
       const transitLon = result.data[0];
       const transitSign = getSignFromLongitude(transitLon);
       const isRetrograde = lonSpeed(tp.id, jd) < 0;
@@ -4134,7 +4134,7 @@ function _jdToMoment(jd) {
 function _currentPlanetLongitudes() {
   const jd = _jdNow();
   return _STANDARD_PLANETS.map(p => {
-    const r = sweph.calc(jd, p.id, sweph.constants.SEFLG_SWIEPH);
+    const r = sweph.calc_ut(jd, p.id, sweph.constants.SEFLG_SWIEPH);
     return { name: p.name, longitude: r.data[0] };
   });
 }
@@ -4298,7 +4298,7 @@ app.get("/eclipses", (req, res) => {
         if (!r || !r.data || r.flag < 0) break;
         const peakJd = r.data[0];
         if (!peakJd || peakJd > endJd) break;
-        const sunCalc = sweph.calc(peakJd, sweph.constants.SE_SUN, flags);
+        const sunCalc = sweph.calc_ut(peakJd, sweph.constants.SE_SUN, flags);
         const lon = sunCalc.data[0];
         const peakMoment = _jdToMoment(peakJd);
         eclipses.push({
@@ -4324,7 +4324,7 @@ app.get("/eclipses", (req, res) => {
         if (!r || !r.data || r.flag < 0) break;
         const peakJd = r.data[0];
         if (!peakJd || peakJd > endJd) break;
-        const moonCalc = sweph.calc(peakJd, sweph.constants.SE_MOON, flags);
+        const moonCalc = sweph.calc_ut(peakJd, sweph.constants.SE_MOON, flags);
         const lon = moonCalc.data[0];
         const peakMoment = _jdToMoment(peakJd);
         eclipses.push({
@@ -4671,7 +4671,7 @@ app.get("/cycle/:planet", (req, res) => {
         u.hour() + u.minute() / 60 + u.second() / 3600,
         sweph.constants.SE_GREG_CAL,
       );
-      const r = sweph.calc(jd, planetId, flags);
+      const r = sweph.calc_ut(jd, planetId, flags);
       if (r && r.data) {
         const lon = _norm360(r.data[0]);
         const speed = r.data[3];
