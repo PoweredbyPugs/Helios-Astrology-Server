@@ -371,69 +371,71 @@ Object.entries(ZR_PERIOD_YEARS).forEach(([sign, years]) => {
   ZR_PERIOD_MONTHS[sign] = years; // Each L1 year = L2 month
 });
 
-// L3 periods are in days (L2 months become L3 days with a factor)
-// L2 month = ~30.4 days, so each L1 year = 30.4 days at L3
+
+// Zodiacal Releasing runs on the 360-day year of the tradition: one L1 "year"
+// is 360 days and one L2 "month" is 30 days.
+const ZR_DAY_MS = 86400000;
+const ZR_YEAR_DAYS = 360;
+const ZR_MONTH_DAYS = 30;
+const ZR_REAL_YEAR_DAYS = 365.25;
 
 /**
  * Calculate which L1 period is active for a given date
  * @param {string} lotSign - Starting sign (Lot of Fortune or Spirit)
  * @param {moment} birthDate - Birth date
  * @param {moment} targetDate - Date to check (defaults to now)
- * @returns {object} Active L1 period info
+ * @returns {object} Active L1 period info. startYear / endYear are the ages
+ *   (in real years) at which the period begins and ends; duration is the
+ *   period's nominal length in 360-day years.
  */
 function calculateZRL1(lotSign, birthDate, targetDate = moment()) {
   const signIndex = SIGNS.indexOf(lotSign);
   if (signIndex === -1) return null;
-  
-  const birth = moment(birthDate);
-  const target = moment(targetDate);
-  const daysSinceBirth = target.diff(birth, 'days', true);
-  const yearsSinceBirth = daysSinceBirth / 365.25;
-  
-  // Walk through signs from the lot, accumulating years
-  let accumulatedYears = 0;
+
+  const birthMs = moment(birthDate).valueOf();
+  const daysSinceBirth = (moment(targetDate).valueOf() - birthMs) / ZR_DAY_MS;
+  const ageOf = days => parseFloat((days / ZR_REAL_YEAR_DAYS).toFixed(2));
+
+  let accumulatedDays = 0;
   let currentSignIndex = signIndex;
   let periodNumber = 1;
-  let periodsVisited = [];
-  
-  while (accumulatedYears <= yearsSinceBirth) {
+  const periodsVisited = [];
+
+  while (accumulatedDays <= daysSinceBirth && periodNumber <= 100) {
     const currentSign = SIGNS[currentSignIndex];
     const periodYears = ZR_PERIOD_YEARS[currentSign];
-    
+    const periodDays = periodYears * ZR_YEAR_DAYS;
     periodsVisited.push({
       period: periodNumber,
       sign: currentSign,
       ruler: DOMICILE[currentSign],
-      startYear: accumulatedYears,
-      endYear: accumulatedYears + periodYears,
-      duration: periodYears
+      startYear: ageOf(accumulatedDays),
+      endYear: ageOf(accumulatedDays + periodDays),
+      duration: periodYears,
+      startDay: accumulatedDays,
+      endDay: accumulatedDays + periodDays,
+      startDate: moment.utc(birthMs + accumulatedDays * ZR_DAY_MS).toISOString(),
+      endDate: moment.utc(birthMs + (accumulatedDays + periodDays) * ZR_DAY_MS).toISOString()
     });
-    
-    accumulatedYears += periodYears;
+    accumulatedDays += periodDays;
     currentSignIndex = (currentSignIndex + 1) % 12;
     periodNumber++;
-    
-    // Safety check - don't loop forever
-    if (periodNumber > 100) break;
   }
-  
-  // Find the active period
-  const activePeriod = periodsVisited.find(p => 
-    yearsSinceBirth >= p.startYear && yearsSinceBirth < p.endYear
+
+  const activePeriod = periodsVisited.find(p =>
+    daysSinceBirth >= p.startDay && daysSinceBirth < p.endDay
   ) || periodsVisited[periodsVisited.length - 1];
-  
-  // Calculate how far into the period we are
-  const yearsIntoPeriod = yearsSinceBirth - activePeriod.startYear;
-  const percentComplete = (yearsIntoPeriod / activePeriod.duration) * 100;
-  const yearsRemaining = activePeriod.endYear - yearsSinceBirth;
-  
+
+  const daysInto = daysSinceBirth - activePeriod.startDay;
+  const daysLeft = activePeriod.endDay - daysSinceBirth;
+
   return {
-    currentAge: yearsSinceBirth.toFixed(2),
+    currentAge: (daysSinceBirth / ZR_REAL_YEAR_DAYS).toFixed(2),
     activePeriod: {
       ...activePeriod,
-      yearsIntoPeriod: yearsIntoPeriod.toFixed(2),
-      yearsRemaining: yearsRemaining.toFixed(2),
-      percentComplete: percentComplete.toFixed(1)
+      yearsIntoPeriod: (daysInto / ZR_REAL_YEAR_DAYS).toFixed(2),
+      yearsRemaining: (daysLeft / ZR_REAL_YEAR_DAYS).toFixed(2),
+      percentComplete: ((daysInto / (activePeriod.endDay - activePeriod.startDay)) * 100).toFixed(1)
     },
     periodsVisited: periodsVisited.slice(0, 10), // First 10 periods
     lotSign
@@ -441,61 +443,70 @@ function calculateZRL1(lotSign, birthDate, targetDate = moment()) {
 }
 
 /**
- * Calculate L2 sub-periods within the active L1
- * L2 periods use the same cycle but in months instead of years
+ * Calculate L2 sub-periods within the active L1.
+ * L2 runs the same sign sequence in 30-day months, starting from the L1 sign.
+ * After all twelve signs (211 months) the sequence does not return to the L1
+ * sign: it jumps to the opposite sign and continues from there. That jump is
+ * the loosing of the bond.
+ * @param {string} [fortuneSign] - sign of the Lot of Fortune; when given, an
+ *   L2 sign angular to it (1st/4th/7th/10th) is flagged as a peak period.
  */
-function calculateZRL2(lotSign, birthDate, targetDate = moment()) {
+function calculateZRL2(lotSign, birthDate, targetDate = moment(), fortuneSign = null) {
   const l1 = calculateZRL1(lotSign, birthDate, targetDate);
   if (!l1) return null;
-  
-  const birth = moment(birthDate);
-  const target = moment(targetDate);
-  
-  // Start of L1 period in actual time
-  const l1StartDate = moment(birth).add(l1.activePeriod.startYear * 365.25, 'days');
-  const monthsSinceL1Start = target.diff(l1StartDate, 'months', true);
-  
-  // L2 starts from L1's sign and cycles through
+
+  const birthMs = moment(birthDate).valueOf();
+  const l1StartMs = birthMs + l1.activePeriod.startDay * ZR_DAY_MS;
+  const l1Months = (l1.activePeriod.endDay - l1.activePeriod.startDay) / ZR_MONTH_DAYS;
+  const monthsSinceL1Start = (moment(targetDate).valueOf() - l1StartMs) / (ZR_MONTH_DAYS * ZR_DAY_MS);
+
   const l1SignIndex = SIGNS.indexOf(l1.activePeriod.sign);
-  
   let accumulatedMonths = 0;
   let currentSignIndex = l1SignIndex;
-  let l2Periods = [];
-  
-  while (accumulatedMonths <= monthsSinceL1Start + 24) { // Calculate ahead a bit
+  let stepsInCycle = 0;
+  let loosed = false;
+  const l2Periods = [];
+
+  while (accumulatedMonths < l1Months && l2Periods.length < 60) {
+    let isLoosingBond = false;
+    if (stepsInCycle === 12 && !loosed) {
+      currentSignIndex = (l1SignIndex + 6) % 12;
+      loosed = true;
+      isLoosingBond = true;
+    }
     const currentSign = SIGNS[currentSignIndex];
     const periodMonths = ZR_PERIOD_MONTHS[currentSign];
-    
+    const endMonth = Math.min(accumulatedMonths + periodMonths, l1Months);
     l2Periods.push({
       sign: currentSign,
       ruler: DOMICILE[currentSign],
       startMonth: accumulatedMonths,
-      endMonth: accumulatedMonths + periodMonths,
-      duration: periodMonths
+      endMonth,
+      duration: periodMonths,
+      isLoosingBond,
+      startDate: moment.utc(l1StartMs + accumulatedMonths * ZR_MONTH_DAYS * ZR_DAY_MS).toISOString(),
+      endDate: moment.utc(l1StartMs + endMonth * ZR_MONTH_DAYS * ZR_DAY_MS).toISOString()
     });
-    
     accumulatedMonths += periodMonths;
     currentSignIndex = (currentSignIndex + 1) % 12;
-    
-    if (l2Periods.length > 15) break;
+    stepsInCycle++;
   }
-  
-  // Find active L2 period
-  const activeL2 = l2Periods.find(p => 
+
+  const activeL2 = l2Periods.find(p =>
     monthsSinceL1Start >= p.startMonth && monthsSinceL1Start < p.endMonth
-  ) || l2Periods[0];
-  
+  ) || l2Periods[l2Periods.length - 1];
+
   const monthsIntoL2 = monthsSinceL1Start - activeL2.startMonth;
   const monthsRemainingL2 = activeL2.endMonth - monthsSinceL1Start;
-  
-  // Check for "loosing of the bond" - when L2 is opposite to L1
-  const l1SignIdx = SIGNS.indexOf(l1.activePeriod.sign);
-  const l2SignIdx = SIGNS.indexOf(activeL2.sign);
-  const isLoosingBond = Math.abs(l1SignIdx - l2SignIdx) === 6;
-  
-  // Check for peak period - L2 in same sign as L1
-  const isPeakPeriod = l1.activePeriod.sign === activeL2.sign;
-  
+  const isLoosingBond = activeL2.isLoosingBond;
+
+  let isPeakPeriod = false;
+  if (fortuneSign && SIGNS.indexOf(fortuneSign) !== -1) {
+    const fromFortune = (SIGNS.indexOf(activeL2.sign) - SIGNS.indexOf(fortuneSign) + 12) % 12;
+    isPeakPeriod = fromFortune % 3 === 0;
+  }
+  const loosingPeriod = l2Periods.find(p => p.isLoosingBond);
+
   return {
     ...l1,
     l2: {
@@ -506,10 +517,11 @@ function calculateZRL2(lotSign, birthDate, targetDate = moment()) {
       },
       isLoosingBond,
       isPeakPeriod,
-      note: isPeakPeriod 
-        ? "🌟 Peak period - L2 returns to L1 sign" 
-        : isLoosingBond 
-          ? "⚠️ Loosing of the bond - L2 opposite L1" 
+      loosingAt: loosingPeriod ? loosingPeriod.startDate : null,
+      note: isLoosingBond
+        ? "⚠️ Loosing of the bond - L2 has jumped to the sign opposite L1"
+        : isPeakPeriod
+          ? "🌟 Peak period - L2 sign is angular to the Lot of Fortune"
           : null
     }
   };
@@ -783,13 +795,13 @@ app.get("/moon-now", (req, res) => {
   const localNow = moment.tz("America/New_York");
 
   // 2) Convert local time to UTC for Swiss Ephemeris
-  const yearUTC = localNow.utc().year();
-  const monthUTC = localNow.utc().month() + 1; // +1 because month() is 0-based
-  const dayUTC = localNow.utc().date();
+  const yearUTC = localNow.clone().utc().year();
+  const monthUTC = localNow.clone().utc().month() + 1; // +1 because month() is 0-based
+  const dayUTC = localNow.clone().utc().date();
   const hourUTC =
-    localNow.utc().hour() +
-    localNow.utc().minute() / 60 +
-    localNow.utc().second() / 3600;
+    localNow.clone().utc().hour() +
+    localNow.clone().utc().minute() / 60 +
+    localNow.clone().utc().second() / 3600;
 
   console.log(`Local Eastern time: ${localNow.format()} => UTC: ${yearUTC}-${monthUTC}-${dayUTC} ${hourUTC}`);
 
@@ -844,9 +856,21 @@ app.get("/moon-now", (req, res) => {
   // e.g. if moonLon=45.2 => 15.2 Taurus
   const signDegree = (moonLon % 30).toFixed(2);
 
+  // Moon age = time elapsed since the last exact New Moon. The mean-motion
+  // estimate only says where to look for it.
   const synodicMonth = 29.53058867;
-  const moonAgeDays = (phaseAngle * synodicMonth) / 360;
-  console.log("✅ Moon age calculation running:", moonAgeDays);
+  let moonAgeDays = (phaseAngle * synodicMonth) / 360;
+  try {
+    const nowMs = localNow.valueOf();
+    const guessMs = nowMs - moonAgeDays * 86400000;
+    const newMoons = findMajorPhases(guessMs - 2 * 86400000, Math.min(guessMs + 2 * 86400000, nowMs))
+      .filter(p => p.moonPhase === "New Moon");
+    if (newMoons.length) {
+      moonAgeDays = (nowMs - moment.utc(newMoons[newMoons.length - 1].utc).valueOf()) / 86400000;
+    }
+  } catch (e) {
+    console.error("Exact moon age failed, using mean estimate:", e.message);
+  }
 
   // 7) Return JSON
   res.json({
@@ -865,13 +889,13 @@ app.get("/planets-now", (req, res) => {
     const localNow = moment.tz("America/New_York");
 
     // 2) Convert local time to UTC for Swiss Ephemeris
-    const yearUTC = localNow.utc().year();
-    const monthUTC = localNow.utc().month() + 1; // +1 because month() is 0-based
-    const dayUTC = localNow.utc().date();
+    const yearUTC = localNow.clone().utc().year();
+    const monthUTC = localNow.clone().utc().month() + 1; // +1 because month() is 0-based
+    const dayUTC = localNow.clone().utc().date();
     const hourUTC =
-      localNow.utc().hour() +
-      localNow.utc().minute() / 60 +
-      localNow.utc().second() / 3600;
+      localNow.clone().utc().hour() +
+      localNow.clone().utc().minute() / 60 +
+      localNow.clone().utc().second() / 3600;
 
     console.log(`Local Eastern time: ${localNow.format()} => UTC: ${yearUTC}-${monthUTC}-${dayUTC} ${hourUTC}`);
 
@@ -2149,13 +2173,13 @@ app.get("/aspects-now", (req, res) => {
     const localNow = moment.tz("America/New_York");
 
     // 2) Convert local time to UTC for Swiss Ephemeris
-    const yearUTC = localNow.utc().year();
-    const monthUTC = localNow.utc().month() + 1; // +1 because month() is 0-based
-    const dayUTC = localNow.utc().date();
+    const yearUTC = localNow.clone().utc().year();
+    const monthUTC = localNow.clone().utc().month() + 1; // +1 because month() is 0-based
+    const dayUTC = localNow.clone().utc().date();
     const hourUTC =
-      localNow.utc().hour() +
-      localNow.utc().minute() / 60 +
-      localNow.utc().second() / 3600;
+      localNow.clone().utc().hour() +
+      localNow.clone().utc().minute() / 60 +
+      localNow.clone().utc().second() / 3600;
 
     // 3) Calculate the Julian Day
     const jd = sweph.julday(yearUTC, monthUTC, dayUTC, hourUTC, sweph.constants.SE_GREG_CAL);
@@ -2294,259 +2318,235 @@ function getAspectSymbol(aspectName) {
   return aspectSymbols[aspectName] || aspectName;
 }
 
-// Void of Course Moon endpoint
-// Enhanced Void of Course Moon endpoint with flexible timeframe
+// ============================================================================
+// EXACT-EVENT HELPERS — ingresses, stations, void-of-course
+// Every time is found by sampling and then bisecting to the second, and is
+// reported as { date (America/New_York), utc (ISO), timezone }.
+// ============================================================================
+const EVENT_TZ = "America/New_York";
+const EVENT_SIGNS = [
+  "Aries", "Taurus", "Gemini", "Cancer", "Leo", "Virgo",
+  "Libra", "Scorpio", "Sagittarius", "Capricorn", "Aquarius", "Pisces"
+];
+
+function msToJd(ms) { return ms / 86400000 + 2440587.5; }
+
+function lonAtMs(planetId, ms) {
+  const r = sweph.calc_ut(msToJd(ms), planetId, sweph.constants.SEFLG_SWIEPH);
+  if (!r || !r.data || r.flag < 0) throw new Error((r && r.error) || "Swiss Ephemeris calc error");
+  return r.data[0];
+}
+
+// Signed difference a - b folded into (-180, 180]
+function signedLonDiff(a, b) {
+  let d = (a - b) % 360;
+  if (d > 180) d -= 360;
+  if (d <= -180) d += 360;
+  return d;
+}
+
+// fn changes sign between lo and hi (ms). Returns the crossing to within tolMs.
+function bisectMs(fn, lo, hi, tolMs = 1000) {
+  const loNeg = fn(lo) < 0;
+  while (hi - lo > tolMs) {
+    const mid = (lo + hi) / 2;
+    if ((fn(mid) < 0) === loNeg) lo = mid; else hi = mid;
+  }
+  return hi;
+}
+
+function eventStamp(ms) {
+  const exact = moment.utc(Math.round(ms / 1000) * 1000);
+  return {
+    date: moment(exact).tz(EVENT_TZ).format("YYYY-MM-DD HH:mm"),
+    utc: exact.toISOString(),
+    timezone: EVENT_TZ
+  };
+}
+
+// Every sign change of one body in [startMs, endMs], exact to the second.
+function findIngresses(planet, startMs, endMs) {
+  const stepMs = (planet.id === sweph.constants.SE_MOON ? 2 : 6) * 3600000;
+  const out = [];
+  let t0 = startMs;
+  let l0 = lonAtMs(planet.id, t0);
+  while (t0 < endMs) {
+    const t1 = Math.min(t0 + stepMs, endMs);
+    const l1 = lonAtMs(planet.id, t1);
+    const s0 = Math.floor(l0 / 30) % 12;
+    const s1 = Math.floor(l1 / 30) % 12;
+    if (s0 !== s1) {
+      const forward = signedLonDiff(l1, l0) > 0;
+      const cusp = (forward ? s1 : s0) * 30;
+      const ms = bisectMs(t => signedLonDiff(lonAtMs(planet.id, t), cusp), t0, t1);
+      out.push({
+        planet: planet.name,
+        ms,
+        ...eventStamp(ms),
+        fromSign: EVENT_SIGNS[s0],
+        toSign: EVENT_SIGNS[s1],
+        degreeInSign: forward ? "0.00" : "30.00",
+        isRetrograde: !forward
+      });
+    }
+    t0 = t1;
+    l0 = l1;
+  }
+  return out;
+}
+
+// Every station of one body in [startMs, endMs]: the instant its speed in
+// longitude passes through zero.
+function findStations(planet, startMs, endMs) {
+  const stepMs = 6 * 3600000;
+  const speed = t => lonSpeed(planet.id, msToJd(t));
+  const out = [];
+  let t0 = startMs;
+  let v0 = speed(t0);
+  while (t0 < endMs) {
+    const t1 = Math.min(t0 + stepMs, endMs);
+    const v1 = speed(t1);
+    if ((v0 < 0) !== (v1 < 0)) {
+      const ms = bisectMs(speed, t0, t1);
+      const lon = lonAtMs(planet.id, ms);
+      out.push({
+        planet: planet.name,
+        ms,
+        ...eventStamp(ms),
+        type: v1 < 0 ? "Retrograde" : "Direct",
+        sign: EVENT_SIGNS[Math.floor(lon / 30) % 12],
+        degreeInSign: (lon % 30).toFixed(2),
+        speed: "0.000000"
+      });
+    }
+    t0 = t1;
+    v0 = v1;
+  }
+  return out;
+}
+
+const VOC_ASPECTS = [
+  { name: "Conjunction", angle: 0 },
+  { name: "Sextile", angle: 60 },
+  { name: "Square", angle: 90 },
+  { name: "Trine", angle: 120 },
+  { name: "Opposition", angle: 180 }
+];
+
+// The last exact Ptolemaic aspect the Moon makes between tA and tB (its stay
+// in one sign). The Moon outruns every other body, so Moon-minus-planet
+// longitude only ever grows and each aspect angle is crossed upward once.
+function lastMoonAspect(planets, tA, tB) {
+  const stepMs = 3600000;
+  const MOON = sweph.constants.SE_MOON;
+  let best = null;
+  for (const planet of planets) {
+    const sep = t => lonAtMs(MOON, t) - lonAtMs(planet.id, t);
+    let t0 = tA;
+    let d0 = sep(t0);
+    while (t0 < tB) {
+      const t1 = Math.min(t0 + stepMs, tB);
+      const d1 = sep(t1);
+      for (const aspect of VOC_ASPECTS) {
+        const targets = aspect.angle === 0 || aspect.angle === 180 ? [aspect.angle] : [aspect.angle, -aspect.angle];
+        for (const target of targets) {
+          const g0 = signedLonDiff(d0, target);
+          const g1 = signedLonDiff(d1, target);
+          if (!(g0 < 0 && g1 >= 0 && g1 - g0 < 90)) continue;
+          const ms = bisectMs(t => signedLonDiff(sep(t), target), t0, t1);
+          if (!best || ms > best.ms) best = { ms, planet: planet.name, aspect: aspect.name };
+        }
+      }
+      t0 = t1;
+      d0 = d1;
+    }
+  }
+  return best;
+}
+
+// Void-of-course periods overlapping [startMs, endMs].
+function findVoidOfCourse(planets, startMs, endMs) {
+  const pad = 3.5 * 86400000; // longer than any stay of the Moon in one sign
+  const moon = { id: sweph.constants.SE_MOON, name: "Moon" };
+  const ingresses = findIngresses(moon, startMs - pad, endMs + pad);
+  const out = [];
+  for (let i = 1; i < ingresses.length; i++) {
+    const tA = ingresses[i - 1].ms;
+    const tB = ingresses[i].ms;
+    const last = lastMoonAspect(planets, tA, tB);
+    const vocStart = last ? last.ms : tA;
+    if (vocStart > endMs || tB < startMs) continue;
+    const hours = (tB - vocStart) / 3600000;
+    const s = eventStamp(vocStart);
+    const e = eventStamp(tB);
+    out.push({
+      start: s.date,
+      end: e.date,
+      startUtc: s.utc,
+      endUtc: e.utc,
+      timezone: EVENT_TZ,
+      previousSign: ingresses[i].fromSign,
+      newSign: ingresses[i].toSign,
+      lastAspect: last ? `Moon ${last.aspect} ${last.planet}` : "None in this sign",
+      duration: hours.toFixed(1) + " hours",
+      durationHours: parseFloat(hours.toFixed(2))
+    });
+  }
+  return out;
+}
+
+const TRADITIONAL_VOC_PLANETS = [
+  { id: sweph.constants.SE_SUN, name: "Sun" },
+  { id: sweph.constants.SE_MERCURY, name: "Mercury" },
+  { id: sweph.constants.SE_VENUS, name: "Venus" },
+  { id: sweph.constants.SE_MARS, name: "Mars" },
+  { id: sweph.constants.SE_JUPITER, name: "Jupiter" },
+  { id: sweph.constants.SE_SATURN, name: "Saturn" }
+];
+const MODERN_VOC_PLANETS = TRADITIONAL_VOC_PLANETS.concat([
+  { id: sweph.constants.SE_URANUS, name: "Uranus" },
+  { id: sweph.constants.SE_NEPTUNE, name: "Neptune" },
+  { id: sweph.constants.SE_PLUTO, name: "Pluto" }
+]);
+
+// GET /void-of-course-moons?timeframe=day|week|month | ?start=&end=
+//   &planets=traditional (default, Sun–Saturn) | modern (adds Uranus–Pluto)
+// A period runs from the Moon's last exact Ptolemaic aspect in a sign to the
+// moment it enters the next sign.
 app.get("/void-of-course-moons", (req, res) => {
   try {
-    // Get current time
-    const now = moment.tz("America/New_York");
-    
-    // Get timeframe from query parameters, default to "week"
+    const now = moment.tz(EVENT_TZ);
     const timeframe = req.query.timeframe || "week";
-    
-    // Get optional start and end dates from query parameters
-    let startDate = req.query.start ? moment.tz(req.query.start, "YYYY-MM-DD", "America/New_York") : null;
-    let endDate = req.query.end ? moment.tz(req.query.end, "YYYY-MM-DD", "America/New_York") : null;
-    
-    // Define date boundaries based on timeframe or explicit dates
-    let startBoundary, endBoundary;
-    
-    if (startDate && endDate) {
-      startBoundary = startDate.startOf('day');
-      endBoundary = endDate.endOf('day');
-    } else {
-      switch(timeframe) {
-        case "day":
-          startBoundary = moment(now).startOf('day');
-          endBoundary = moment(now).endOf('day');
-          break;
-        case "week":
-          const currentDay = now.day();
-          const daysToMonday = currentDay === 0 ? 6 : currentDay - 1;
-          startBoundary = moment(now).subtract(daysToMonday, 'days').startOf('day');
-          endBoundary = moment(startBoundary).add(6, 'days').endOf('day');
-          break;
-        case "month":
-          startBoundary = moment(now).startOf('month');
-          endBoundary = moment(now).endOf('month');
-          break;
-        default:
-          const defaultDay = now.day();
-          const defaultDaysToMonday = defaultDay === 0 ? 6 : defaultDay - 1;
-          startBoundary = moment(now).subtract(defaultDaysToMonday, 'days').startOf('day');
-          endBoundary = moment(startBoundary).add(6, 'days').endOf('day');
-      }
-    }
-    
-    // Traditional planets only (Sun through Saturn) for VOC calculation
-    const planets = [
-      { id: sweph.constants.SE_SUN, name: "Sun" },
-      { id: sweph.constants.SE_MERCURY, name: "Mercury" },
-      { id: sweph.constants.SE_VENUS, name: "Venus" },
-      { id: sweph.constants.SE_MARS, name: "Mars" },
-      { id: sweph.constants.SE_JUPITER, name: "Jupiter" },
-      { id: sweph.constants.SE_SATURN, name: "Saturn" }
-    ];
-    
-    // Standard orbs for Moon aspects (applying only matters for VOC)
-    const majorAspects = [
-      { name: "Conjunction", angle: 0, orb: 8 },
-      { name: "Sextile", angle: 60, orb: 6 },
-      { name: "Square", angle: 90, orb: 8 },
-      { name: "Trine", angle: 120, orb: 8 },
-      { name: "Opposition", angle: 180, orb: 8 }
-    ];
-    
-    const signNames = [
-      "Aries", "Taurus", "Gemini", "Cancer",
-      "Leo", "Virgo", "Libra", "Scorpio", 
-      "Sagittarius", "Capricorn", "Aquarius", "Pisces"
-    ];
-    
-    const flags = sweph.constants.SEFLG_SWIEPH;
-    
-    // Helper: get Julian day from moment
-    function getJD(m) {
-      return sweph.julday(
-        m.utc().year(),
-        m.utc().month() + 1,
-        m.utc().date(),
-        m.utc().hour() + m.utc().minute() / 60 + m.utc().second() / 3600,
-        sweph.constants.SE_GREG_CAL
-      );
-    }
-    
-    // Helper: get Moon position
-    function getMoonPosition(jd) {
-      const result = sweph.calc_ut(jd, sweph.constants.SE_MOON, flags);
-      if (!result || (result.flag !== 0 && result.flag !== 2)) return null;
-      const lon = result.data[0];
-      const signIndex = Math.floor((lon % 360) / 30);
-      return { lon, sign: signNames[signIndex], degreeInSign: lon % 30 };
-    }
-    
-    // Helper: check if Moon is making an applying aspect
-    function checkMoonAspects(jd, moonLon) {
-      for (const planet of planets) {
-        const planetResult = sweph.calc_ut(jd, planet.id, flags);
-        if (!planetResult || (planetResult.flag !== 0 && planetResult.flag !== 2)) continue;
-        const planetLon = planetResult.data[0];
-        
-        let angle = Math.abs(moonLon - planetLon) % 360;
-        if (angle > 180) angle = 360 - angle;
-        
-        for (const aspect of majorAspects) {
-          const orb = Math.abs(angle - aspect.angle);
-          if (orb <= aspect.orb) {
-            // Check if applying (Moon moving toward exact aspect)
-            // Moon is faster, so if Moon lon < exact aspect point, it's applying
-            const exactPoint = (planetLon + aspect.angle) % 360;
-            const exactPoint2 = (planetLon - aspect.angle + 360) % 360;
-            const distToExact1 = ((exactPoint - moonLon + 360) % 360);
-            const distToExact2 = ((exactPoint2 - moonLon + 360) % 360);
-            const isApplying = (distToExact1 > 0 && distToExact1 < 15) || (distToExact2 > 0 && distToExact2 < 15);
-            
-            return { planet: planet.name, aspect: aspect.name, orb, isApplying };
-          }
-        }
-      }
-      return null;
-    }
-    
-    const vocMoons = [];
-    let datePointer = moment(startBoundary);
-    
-    // FIXED ALGORITHM: Track the LAST aspect before each sign change
-    // VOC only starts after the last applying aspect before leaving the sign
-    
-    let currentSign = null;
-    let lastAspectInSign = null;
-    
-    while (datePointer.isSameOrBefore(endBoundary)) {
-      const jd = getJD(datePointer);
-      const moonPos = getMoonPosition(jd);
-      
-      if (!moonPos) {
-        datePointer.add(30, 'minutes');
-        continue;
-      }
-      
-      // Detect sign change
-      if (currentSign !== null && moonPos.sign !== currentSign) {
-        // Moon just entered new sign - record VOC from last aspect to now
-        if (lastAspectInSign) {
-          const vocDuration = datePointer.diff(lastAspectInSign.time, 'hours', true);
-          if (vocDuration >= 0.25) { // At least 15 minutes
-            vocMoons.push({
-              start: lastAspectInSign.time.format('YYYY-MM-DD HH:mm'),
-              end: datePointer.format('YYYY-MM-DD HH:mm'),
-              previousSign: currentSign,
-              newSign: moonPos.sign,
-              lastAspect: `Moon ${lastAspectInSign.aspect} ${lastAspectInSign.planet}`,
-              duration: vocDuration.toFixed(1) + ' hours'
-            });
-          }
-        }
-        lastAspectInSign = null;
-      }
-      
-      currentSign = moonPos.sign;
-      
-      // Check for aspects
-      const aspectInfo = checkMoonAspects(jd, moonPos.lon);
-      if (aspectInfo) {
-        // Update the last aspect time in this sign
-        lastAspectInSign = {
-          time: datePointer.clone(),
-          ...aspectInfo
-        };
-      }
-      
-      datePointer.add(30, 'minutes');
-    }
-    
-    // Handle ongoing VOC at end of period
-    if (lastAspectInSign && currentSign) {
-      const vocDuration = endBoundary.diff(lastAspectInSign.time, 'hours', true);
-      if (vocDuration >= 0.25) {
-        vocMoons.push({
-          start: lastAspectInSign.time.format('YYYY-MM-DD HH:mm'),
-          end: endBoundary.format('YYYY-MM-DD HH:mm') + ' (continues)',
-          previousSign: currentSign,
-          lastAspect: `Moon ${lastAspectInSign.aspect} ${lastAspectInSign.planet}`,
-          duration: vocDuration.toFixed(1) + ' hours (ongoing)'
-        });
-      }
-    }
-    
+    const startDate = req.query.start ? moment.tz(req.query.start, "YYYY-MM-DD", EVENT_TZ) : null;
+    const endDate = req.query.end ? moment.tz(req.query.end, "YYYY-MM-DD", EVENT_TZ) : null;
+    const { startBoundary, endBoundary } = getDateBoundaries(timeframe, now, startDate, endDate);
+    const modern = req.query.planets === "modern";
+    const voidOfCourseMoons = findVoidOfCourse(
+      modern ? MODERN_VOC_PLANETS : TRADITIONAL_VOC_PLANETS,
+      startBoundary.valueOf(), endBoundary.valueOf()
+    );
     return res.json({
       localEasternTime: now.format(),
-      timeframe: startDate && endDate ? 'custom' : timeframe,
-      dateRange: {
-        start: startBoundary.format('YYYY-MM-DD'),
-        end: endBoundary.format('YYYY-MM-DD')
-      },
-      voidOfCourseMoons: vocMoons
+      timeframe: startDate && endDate ? "custom" : timeframe,
+      timezone: EVENT_TZ,
+      planets: modern ? "modern" : "traditional",
+      dateRange: { start: startBoundary.format("YYYY-MM-DD"), end: endBoundary.format("YYYY-MM-DD") },
+      voidOfCourseMoons
     });
-    
   } catch (error) {
     console.error("Error calculating void of course moons:", error.message, error.stack);
-    return res.status(500).json({
-      error: "Failed to calculate void of course moons."
-    });
+    return res.status(500).json({ error: "Failed to calculate void of course moons." });
   }
 });
 
-// Enhanced Planetary Ingresses endpoint with flexible timeframe
+// GET /planetary-ingresses?timeframe=day|week|month | ?start=&end=
 app.get("/planetary-ingresses", (req, res) => {
   try {
-    // Get current time
-    const now = moment.tz("America/New_York");
-    
-    // Get timeframe from query parameters, default to "week"
+    const now = moment.tz(EVENT_TZ);
     const timeframe = req.query.timeframe || "week";
-    
-    // Get optional start and end dates from query parameters
-    let startDate = req.query.start ? moment.tz(req.query.start, "YYYY-MM-DD", "America/New_York") : null;
-    let endDate = req.query.end ? moment.tz(req.query.end, "YYYY-MM-DD", "America/New_York") : null;
-    
-    // Define date boundaries based on timeframe or explicit dates
-    let startBoundary, endBoundary;
-    
-    if (startDate && endDate) {
-      // Use explicit date range if provided
-      startBoundary = startDate.startOf('day');
-      endBoundary = endDate.endOf('day');
-      console.log(`Using custom date range: ${startBoundary.format('YYYY-MM-DD')} to ${endBoundary.format('YYYY-MM-DD')}`);
-    } else {
-      // Calculate based on timeframe
-      switch(timeframe) {
-        case "day":
-          startBoundary = moment(now).startOf('day');
-          endBoundary = moment(now).endOf('day');
-          break;
-        case "week":
-          const currentDay = now.day(); // 0 is Sunday, 1 is Monday, etc.
-          const daysToMonday = currentDay === 0 ? 6 : currentDay - 1; // Days back to Monday
-          startBoundary = moment(now).subtract(daysToMonday, 'days').startOf('day');
-          endBoundary = moment(startBoundary).add(6, 'days').endOf('day');
-          break;
-        case "month":
-          startBoundary = moment(now).startOf('month');
-          endBoundary = moment(now).endOf('month');
-          break;
-        default:
-          // Default to week if invalid timeframe
-          const defaultDay = now.day();
-          const defaultDaysToMonday = defaultDay === 0 ? 6 : defaultDay - 1;
-          startBoundary = moment(now).subtract(defaultDaysToMonday, 'days').startOf('day');
-          endBoundary = moment(startBoundary).add(6, 'days').endOf('day');
-      }
-      
-      console.log(`Finding planetary ingresses for ${timeframe}: ${startBoundary.format('YYYY-MM-DD')} to ${endBoundary.format('YYYY-MM-DD')}`);
-    }
-    
-    // Define planets to check
+    const startDate = req.query.start ? moment.tz(req.query.start, "YYYY-MM-DD", EVENT_TZ) : null;
+    const endDate = req.query.end ? moment.tz(req.query.end, "YYYY-MM-DD", EVENT_TZ) : null;
+    const { startBoundary, endBoundary } = getDateBoundaries(timeframe, now, startDate, endDate);
     const planets = [
       { id: sweph.constants.SE_SUN, name: "Sun" },
       { id: sweph.constants.SE_MOON, name: "Moon" },
@@ -2559,90 +2559,17 @@ app.get("/planetary-ingresses", (req, res) => {
       { id: sweph.constants.SE_NEPTUNE, name: "Neptune" },
       { id: sweph.constants.SE_PLUTO, name: "Pluto" }
     ];
-    
-    // Define zodiac signs
-    const signNames = [
-      "Aries", "Taurus", "Gemini", "Cancer",
-      "Leo", "Virgo", "Libra", "Scorpio", 
-      "Sagittarius", "Capricorn", "Aquarius", "Pisces"
-    ];
-    
-    // Track ingresses
     const ingresses = [];
-    
-    // Check interval based on planet speed
-    const moonCheckInterval = 2; // hours
-    const sunCheckInterval = 6; // hours
-    const otherPlanetsInterval = 12; // hours
-    
-    // Initialize last signs
-    const lastSigns = {};
     for (const planet of planets) {
-      lastSigns[planet.name] = null;
+      ingresses.push(...findIngresses(planet, startBoundary.valueOf(), endBoundary.valueOf()));
     }
-    
-    // Start at the boundary
-    let datePointer = moment(startBoundary);
-    
-    while (datePointer.isSameOrBefore(endBoundary)) {
-      // Convert to UTC for Swiss Ephemeris calculations
-      const yearUTC = datePointer.utc().year();
-      const monthUTC = datePointer.utc().month() + 1;
-      const dayUTC = datePointer.utc().date();
-      const hourUTC =
-        datePointer.utc().hour() +
-        datePointer.utc().minute() / 60 +
-        datePointer.utc().second() / 3600;
-      
-      // Calculate Julian day
-      const jd = sweph.julday(yearUTC, monthUTC, dayUTC, hourUTC, sweph.constants.SE_GREG_CAL);
-      const flags = sweph.constants.SEFLG_SWIEPH;
-      
-      // Check each planet
-      for (const planet of planets) {
-        const result = sweph.calc_ut(jd, planet.id, flags);
-        if (!result || (result.flag !== 0 && result.flag !== 2)) {
-          continue;
-        }
-        
-        // Get sign
-        const longitude = result.data[0];
-        const signIndex = Math.floor((longitude % 360) / 30);
-        const sign = signNames[signIndex];
-        const degreeInSign = (longitude % 30).toFixed(2);
-        
-        // Check for sign change
-        if (lastSigns[planet.name] !== null && sign !== lastSigns[planet.name]) {
-          ingresses.push({
-            planet: planet.name,
-            date: datePointer.format('YYYY-MM-DD HH:mm'),
-            fromSign: lastSigns[planet.name],
-            toSign: sign,
-            degreeInSign
-          });
-        }
-        
-        lastSigns[planet.name] = sign;
-      }
-      
-      // Advance time - different interval based on planet type
-      if (datePointer.hour() % sunCheckInterval === 0) {
-        // Check slower planets only at intervals
-        datePointer.add(moonCheckInterval, 'hours');
-      } else {
-        // Always check moon at moonCheckInterval
-        datePointer.add(moonCheckInterval, 'hours');
-      }
-    }
-    
+    ingresses.sort((a, b) => a.ms - b.ms);
     return res.json({
       localEasternTime: now.format(),
-      timeframe: startDate && endDate ? 'custom' : timeframe,
-      dateRange: {
-        start: startBoundary.format('YYYY-MM-DD'),
-        end: endBoundary.format('YYYY-MM-DD')
-      },
-      ingresses
+      timeframe: startDate && endDate ? "custom" : timeframe,
+      timezone: EVENT_TZ,
+      dateRange: { start: startBoundary.format("YYYY-MM-DD"), end: endBoundary.format("YYYY-MM-DD") },
+      ingresses: ingresses.map(({ ms, ...rest }) => rest)
     });
   } catch (error) {
     console.error("Error calculating planetary ingresses:", error.message, error.stack);
@@ -2745,56 +2672,14 @@ app.get("/moon-for-date", (req, res) => {
   }
 });
 
-// Enhanced Planetary Stations endpoint with flexible timeframe
+// GET /planetary-stations?timeframe=day|week|month | ?start=&end=
 app.get("/planetary-stations", (req, res) => {
   try {
-    // Get current time
-    const now = moment.tz("America/New_York");
-    
-    // Get timeframe from query parameters, default to "week"
+    const now = moment.tz(EVENT_TZ);
     const timeframe = req.query.timeframe || "week";
-    
-    // Get optional start and end dates from query parameters
-    let startDate = req.query.start ? moment.tz(req.query.start, "YYYY-MM-DD", "America/New_York") : null;
-    let endDate = req.query.end ? moment.tz(req.query.end, "YYYY-MM-DD", "America/New_York") : null;
-    
-    // Define date boundaries based on timeframe or explicit dates
-    let startBoundary, endBoundary;
-    
-    if (startDate && endDate) {
-      // Use explicit date range if provided
-      startBoundary = startDate.startOf('day');
-      endBoundary = endDate.endOf('day');
-      console.log(`Using custom date range: ${startBoundary.format('YYYY-MM-DD')} to ${endBoundary.format('YYYY-MM-DD')}`);
-    } else {
-      // Calculate based on timeframe
-      switch(timeframe) {
-        case "day":
-          startBoundary = moment(now).startOf('day');
-          endBoundary = moment(now).endOf('day');
-          break;
-        case "week":
-          const currentDay = now.day(); // 0 is Sunday, 1 is Monday, etc.
-          const daysToMonday = currentDay === 0 ? 6 : currentDay - 1; // Days back to Monday
-          startBoundary = moment(now).subtract(daysToMonday, 'days').startOf('day');
-          endBoundary = moment(startBoundary).add(6, 'days').endOf('day');
-          break;
-        case "month":
-          startBoundary = moment(now).startOf('month');
-          endBoundary = moment(now).endOf('month');
-          break;
-        default:
-          // Default to week if invalid timeframe
-          const defaultDay = now.day();
-          const defaultDaysToMonday = defaultDay === 0 ? 6 : defaultDay - 1;
-          startBoundary = moment(now).subtract(defaultDaysToMonday, 'days').startOf('day');
-          endBoundary = moment(startBoundary).add(6, 'days').endOf('day');
-      }
-      
-      console.log(`Finding planetary stations for ${timeframe}: ${startBoundary.format('YYYY-MM-DD')} to ${endBoundary.format('YYYY-MM-DD')}`);
-    }
-    
-    // Define planets to check (only planets that can go retrograde)
+    const startDate = req.query.start ? moment.tz(req.query.start, "YYYY-MM-DD", EVENT_TZ) : null;
+    const endDate = req.query.end ? moment.tz(req.query.end, "YYYY-MM-DD", EVENT_TZ) : null;
+    const { startBoundary, endBoundary } = getDateBoundaries(timeframe, now, startDate, endDate);
     const planets = [
       { id: sweph.constants.SE_MERCURY, name: "Mercury" },
       { id: sweph.constants.SE_VENUS, name: "Venus" },
@@ -2805,125 +2690,18 @@ app.get("/planetary-stations", (req, res) => {
       { id: sweph.constants.SE_NEPTUNE, name: "Neptune" },
       { id: sweph.constants.SE_PLUTO, name: "Pluto" }
     ];
-    
-    // Define zodiac signs
-    const signNames = [
-      "Aries", "Taurus", "Gemini", "Cancer",
-      "Leo", "Virgo", "Libra", "Scorpio", 
-      "Sagittarius", "Capricorn", "Aquarius", "Pisces"
-    ];
-    
-    // Track retrograde changes
     const stations = [];
-    
-    // Initialize last directions and speeds
-    const lastDirections = {};
-    const lastSpeeds = {};
-    
     for (const planet of planets) {
-      lastDirections[planet.name] = null;
-      lastSpeeds[planet.name] = null;
+      stations.push(...findStations(planet, startBoundary.valueOf(), endBoundary.valueOf()));
     }
-    
-    // Check every 12 hours for slow-moving planets
-    // This is a reasonable interval for detection while keeping computation time reasonable
-    let datePointer = moment(startBoundary);
-    
-    while (datePointer.isSameOrBefore(endBoundary)) {
-      // Convert to UTC for Swiss Ephemeris calculations
-      const yearUTC = datePointer.utc().year();
-      const monthUTC = datePointer.utc().month() + 1;
-      const dayUTC = datePointer.utc().date();
-      const hourUTC =
-        datePointer.utc().hour() +
-        datePointer.utc().minute() / 60 +
-        datePointer.utc().second() / 3600;
-      
-      // Calculate Julian day
-      const jd = sweph.julday(yearUTC, monthUTC, dayUTC, hourUTC, sweph.constants.SE_GREG_CAL);
-      const flags = sweph.constants.SEFLG_SWIEPH;
-      
-      // Check each planet
-      for (const planet of planets) {
-        const result = sweph.calc_ut(jd, planet.id, flags);
-        if (!result || (result.flag !== 0 && result.flag !== 2)) {
-          continue;
-        }
-        
-        // Get speed and position info
-        const longitude = result.data[0];
-        const speed = lonSpeed(planet.id, jd); // Daily motion rate
-        const signIndex = Math.floor((longitude % 360) / 30);
-        const sign = signNames[signIndex];
-        const degreeInSign = (longitude % 30).toFixed(2);
-        
-        const isRetrograde = speed < 0;
-        
-        // Check for direction change
-        if (lastDirections[planet.name] !== null && isRetrograde !== lastDirections[planet.name]) {
-          // A station (direction change) has occurred
-          const stationType = isRetrograde ? "Retrograde" : "Direct";
-          
-          stations.push({
-            planet: planet.name,
-            date: datePointer.format('YYYY-MM-DD HH:mm'),
-            type: stationType,
-            sign,
-            degreeInSign,
-            // Include the speed to see how close to stationary
-            speed: Math.abs(speed).toFixed(6)
-          });
-        }
-        
-        // Also check for near-zero speed (station)
-        if (lastSpeeds[planet.name] !== null) {
-          // If the speed crosses zero or is very close to zero
-          if ((lastSpeeds[planet.name] * speed <= 0) && 
-              Math.abs(speed) < 0.0001 && 
-              Math.abs(lastSpeeds[planet.name]) < 0.0001) {
-            
-            // This is an almost exact station point
-            const stationExactType = speed < 0 ? "Retrograde Station" : "Direct Station";
-            
-            // Check if we already logged this station - prevent duplicates
-            const alreadyLogged = stations.some(s => 
-              s.planet === planet.name && 
-              Math.abs(moment(s.date).diff(datePointer, 'hours')) < 24
-            );
-            
-            if (!alreadyLogged) {
-              stations.push({
-                planet: planet.name,
-                date: datePointer.format('YYYY-MM-DD HH:mm'),
-                type: stationExactType,
-                sign,
-                degreeInSign,
-                speed: Math.abs(speed).toFixed(6),
-                notes: "Exact station point"
-              });
-            }
-          }
-        }
-        
-        lastDirections[planet.name] = isRetrograde;
-        lastSpeeds[planet.name] = speed;
-      }
-      
-      // Advance 12 hours - this should be sufficient to catch any direction changes
-      // Mercury, the fastest retrograde planet, takes about a day to station
-      datePointer.add(12, 'hours');
-    }
-    
+    stations.sort((a, b) => a.ms - b.ms);
     return res.json({
       localEasternTime: now.format(),
-      timeframe: startDate && endDate ? 'custom' : timeframe,
-      dateRange: {
-        start: startBoundary.format('YYYY-MM-DD'),
-        end: endBoundary.format('YYYY-MM-DD')
-      },
-      stations
+      timeframe: startDate && endDate ? "custom" : timeframe,
+      timezone: EVENT_TZ,
+      dateRange: { start: startBoundary.format("YYYY-MM-DD"), end: endBoundary.format("YYYY-MM-DD") },
+      stations: stations.map(({ ms, ...rest }) => rest)
     });
-    
   } catch (error) {
     console.error("Error calculating planetary stations:", error.message, error.stack);
     return res.status(500).json({
@@ -3729,7 +3507,8 @@ app.get("/zr/:name", (req, res) => {
       ? moment(req.query.date) 
       : moment();
     
-    const zr = calculateZRL2(lotData.sign, birthDate, targetDate);
+    const zr = calculateZRL2(lotData.sign, birthDate, targetDate,
+      chart.lots.fortune && chart.lots.fortune.sign);
     
     res.json({
       name: chart.meta.name,
@@ -4070,7 +3849,8 @@ app.get("/transits/:name/summary", (req, res) => {
     const age = localNow.diff(birthDate, 'years');
     const profection = calculateProfections(chart.angles.ascendant.sign, age);
     
-    const zrSpirit = calculateZRL2(chart.lots.spirit.sign, birthDate, localNow);
+    const zrSpirit = calculateZRL2(chart.lots.spirit.sign, birthDate, localNow,
+      chart.lots.fortune && chart.lots.fortune.sign);
     
     res.json({
       name: chart.meta.name,
@@ -4306,6 +4086,8 @@ app.get("/eclipses", (req, res) => {
           type: _decodeEclipseSubtype(r.flag, "solar"),
           date: peakMoment.format("YYYY-MM-DD"),
           time: peakMoment.format("HH:mm"),
+          utc: moment.utc(peakMoment).toISOString(),
+          timezone: "America/New_York",
           longitude: parseFloat(lon.toFixed(4)),
           sign: _signAt(lon),
           degreeInSign: _degInSign(lon),
@@ -4332,6 +4114,8 @@ app.get("/eclipses", (req, res) => {
           type: _decodeEclipseSubtype(r.flag, "lunar"),
           date: peakMoment.format("YYYY-MM-DD"),
           time: peakMoment.format("HH:mm"),
+          utc: moment.utc(peakMoment).toISOString(),
+          timezone: "America/New_York",
           longitude: parseFloat(lon.toFixed(4)),
           sign: _signAt(lon),
           degreeInSign: _degInSign(lon),
@@ -4353,6 +4137,12 @@ const _NAKSHATRA_LORDS = ["Ketu","Venus","Sun","Moon","Mars","Rahu","Jupiter","S
 const _DASHA_YEARS = { Ketu:7, Venus:20, Sun:6, Moon:10, Mars:7, Rahu:18, Jupiter:16, Saturn:19, Mercury:17 };
 const _DASHA_TOTAL_YEARS = 120;
 const _NAKSHATRA_SIZE_DEG = 360 / 27;
+const _AYANAMSA_MODES = {
+  lahiri: sweph.constants.SE_SIDM_LAHIRI,
+  raman: sweph.constants.SE_SIDM_RAMAN,
+  kp: sweph.constants.SE_SIDM_KRISHNAMURTI,
+  "fagan-bradley": sweph.constants.SE_SIDM_FAGAN_BRADLEY,
+};
 
 function _computeVimshottari(birthMoment, moonLon, levels) {
   const lon = _norm360(moonLon);
@@ -4432,13 +4222,27 @@ app.get("/dashas/:name", (req, res) => {
     );
     if (!birthMoment.isValid()) return res.status(400).json({ error: "Invalid birth date/time" });
 
+    // Vimshottari is counted from the Moon's SIDEREAL nakshatra: the stored
+    // (tropical) longitude less the ayanamsa at birth.
+    const ayanamsaKey = String(req.query.ayanamsa || "lahiri").toLowerCase();
+    const sidMode = _AYANAMSA_MODES[ayanamsaKey];
+    if (sidMode === undefined) {
+      return res.status(400).json({ error: `Unknown ayanamsa "${ayanamsaKey}". Use: ${Object.keys(_AYANAMSA_MODES).join(", ")}` });
+    }
+    sweph.set_sid_mode(sidMode, 0, 0);
+    const ayanamsaValue = sweph.get_ayanamsa_ut(birthMoment.valueOf() / 86400000 + 2440587.5);
+    if (!Number.isFinite(ayanamsaValue)) throw new Error("Could not compute ayanamsa");
+    const siderealMoonLon = _norm360(moonLon - ayanamsaValue);
+
     const levels = Math.max(1, Math.min(2, parseInt(req.query.levels, 10) || 1));
-    const result = _computeVimshottari(birthMoment, moonLon, levels);
+    const result = _computeVimshottari(birthMoment, siderealMoonLon, levels);
 
     res.json({
       name: chart.meta && chart.meta.name,
       birthDate: chart.birthData.date,
       moonLongitude: parseFloat(moonLon.toFixed(4)),
+      siderealMoonLongitude: parseFloat(siderealMoonLon.toFixed(4)),
+      ayanamsa: { mode: ayanamsaKey, value: parseFloat(ayanamsaValue.toFixed(4)) },
       ...result,
       dashas: result.periods,
     });
