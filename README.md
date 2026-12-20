@@ -102,8 +102,9 @@ The fastest way to produce a valid file: POST your birth data to `/generate-char
 | Endpoint | Method | Description |
 |----------|--------|-------------|
 | `/moon-now` | GET | Current moon phase and sign |
-| `/planets-now` | GET | Current planetary positions |
-| `/aspects-now` | GET | Current planetary aspects |
+| `/planets-now` | GET | Planetary positions now, or `?date=YYYY-MM-DD` (`&time=HH:mm` Eastern, default noon) |
+| `/aspects-now` | GET | Planetary aspects now, or `?date=YYYY-MM-DD` (`&time=HH:mm` Eastern, default noon) |
+| `/midpoint-transits/:name` | GET | Transits to a saved chart's midpoints. `?orb=2`; default is now, conjunction and opposition. Optional: `date=YYYY-MM-DD` (whole day, midnight to midnight Eastern), `dial=90\|45` (adds squares; 45 also adds semi-squares and sesquiquadrates), `points=` natal points incl. `Asc`,`MC`, `bodies=` transiting planets |
 | `/weekly-major-phase` | GET | This week's major moon phase |
 | `/planetary-retrogrades` | GET | Current retrograde status |
 | `/void-of-course-moons` | GET | Upcoming VOC periods |

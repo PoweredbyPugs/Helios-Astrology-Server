@@ -858,11 +858,21 @@ app.get("/moon-now", (req, res) => {
   });
 });
 
+// ?date=YYYY-MM-DD at ?time=HH:mm Eastern (default noon, as /transits/:name/now reads it), or now; null if malformed
+function skyMoment(date, time) {
+  if (!date) return moment.tz("America/New_York");
+  const m = moment.tz(`${date} ${time || "12:00"}`, "YYYY-MM-DD HH:mm", true, "America/New_York");
+  return m.isValid() ? m : null;
+}
+
 // New endpoint for all planetary positions
 app.get("/planets-now", (req, res) => {
   try {
-    // 1) Get current local time in Eastern Time
-    const localNow = moment.tz("America/New_York");
+    // 1) The moment asked for: ?date=YYYY-MM-DD (&time=HH:mm Eastern, default noon), else now
+    const localNow = skyMoment(req.query.date, req.query.time);
+    if (!localNow) {
+      return res.status(400).json({ error: "date must be YYYY-MM-DD, time HH:mm" });
+    }
 
     // 2) Convert local time to UTC for Swiss Ephemeris
     const yearUTC = localNow.utc().year();
@@ -1376,11 +1386,13 @@ app.get("/api-info", (req, res) => {
       },
       {
         path: "/planets-now",
-        description: "Get current positions of all planets"
+        description: "Get positions of all planets, now or at a given moment",
+        parameters: "?date=YYYY-MM-DD (&time=HH:mm Eastern, default noon); omit for now"
       },
       {
         path: "/aspects-now",
-        description: "Get current planetary aspects"
+        description: "Get planetary aspects, now or at a given moment",
+        parameters: "?date=YYYY-MM-DD (&time=HH:mm Eastern, default noon); omit for now"
       },
       {
         path: "/weekly-major-phase",
@@ -1502,8 +1514,8 @@ app.get("/api-info", (req, res) => {
       {
         path: "/midpoint-transits/:name",
         method: "GET",
-        description: "Current transits aspecting natal midpoints (conjunction + opposition)",
-        parameters: "?orb=2 (default 2 degrees)"
+        description: "Transits aspecting natal midpoints (default: now, conjunction + opposition)",
+        parameters: "?orb=2 (default 2 degrees); optional date=YYYY-MM-DD (whole day, Eastern), dial=90|45, points=Sun,...,Asc,MC, bodies=Sun,..."
       },
       // Eclipse endpoint
       {
@@ -2145,8 +2157,11 @@ app.listen(PORT, '0.0.0.0', () => {
 // New endpoint for planetary aspects
 app.get("/aspects-now", (req, res) => {
   try {
-    // 1) Get current local time in Eastern Time
-    const localNow = moment.tz("America/New_York");
+    // 1) The moment asked for: ?date=YYYY-MM-DD (&time=HH:mm Eastern, default noon), else now
+    const localNow = skyMoment(req.query.date, req.query.time);
+    if (!localNow) {
+      return res.status(400).json({ error: "date must be YYYY-MM-DD, time HH:mm" });
+    }
 
     // 2) Convert local time to UTC for Swiss Ephemeris
     const yearUTC = localNow.utc().year();
@@ -4202,11 +4217,95 @@ app.get("/midpoints/:name", (req, res) => {
   }
 });
 
+// Extended /midpoint-transits mode, used only when ?date, ?dial, ?points or ?bodies is given
+// (parameter names follow Stella's midpoint_transit_timing). Returns { error } on bad input.
+//   date=YYYY-MM-DD  whole day, midnight to midnight Eastern: a midpoint counts if the planet comes within orb at any hour
+//   dial=90|45       90 adds squares; 45 adds semi-squares and sesquiquadrates (default: conjunction/opposition)
+//   points=a,b,...   natal points whose midpoints count; may include Asc and MC (default: the chart's planets)
+//   bodies=a,b,...   transiting bodies to check (default: all ten)
+const _DIAL_ASPECTS = { 0: "conjunction", 45: "semi-square", 90: "square", 135: "sesquiquadrate", 180: "opposition" };
+
+function _planetLongitudesAt(m) {
+  const u = m.clone().utc();
+  const jd = sweph.julday(u.year(), u.month() + 1, u.date(),
+    u.hour() + u.minute() / 60 + u.second() / 3600, sweph.constants.SE_GREG_CAL);
+  return _STANDARD_PLANETS.map(p => ({
+    name: p.name,
+    longitude: sweph.calc_ut(jd, p.id, sweph.constants.SEFLG_SWIEPH).data[0],
+  }));
+}
+
+function _midpointTransitsExtended(chart, q) {
+  const orb = parseFloat(q.orb) || 2;
+  const fold = q.dial === undefined ? 180 : Number(q.dial);
+  if (![180, 90, 45].includes(fold)) return { error: "dial must be 90 or 45" };
+
+  let start = moment.tz("America/New_York"), end = start;
+  if (q.date) {
+    start = moment.tz(q.date, "YYYY-MM-DD", true, "America/New_York");
+    if (!start.isValid()) return { error: "date must be YYYY-MM-DD" };
+    end = start.clone().add(1, "day");
+  }
+
+  const list = (v) => String(v).split(",").map(x => x.trim().toLowerCase()).filter(Boolean);
+  let natal = chart.planets || [];
+  if (q.points) {
+    const ang = chart.angles || {};
+    const all = natal.concat(
+      ang.ascendant ? [{ name: "Asc", longitude: ang.ascendant.longitude }] : [],
+      ang.midheaven ? [{ name: "MC", longitude: ang.midheaven.longitude }] : []);
+    const want = list(q.points);
+    natal = all.filter(p => want.includes(p.name.toLowerCase()));
+  }
+  const bodies = q.bodies ? list(q.bodies) : null;
+
+  const natalMidpoints = _computeAllMidpoints(natal);
+  const from = _planetLongitudesAt(start), to = _planetLongitudesAt(end);
+  const hits = [];
+  from.forEach((tp, i) => {
+    if (bodies && !bodies.includes(tp.name.toLowerCase())) return;
+    // Signed distance the planet travels over the window (negative when retrograde, 0 for "now")
+    const span = ((to[i].longitude - tp.longitude + 540) % 360) - 180;
+    const lo = Math.min(0, span), hi = Math.max(0, span);
+    for (const mp of natalMidpoints) {
+      // Midpoint relative to the planet's starting place, folded onto the dial
+      const d = (((mp.midpoint - tp.longitude) % fold) + fold * 1.5) % fold - fold / 2;
+      const nearest = Math.min(Math.max(d, lo), hi);   // where on its path the planet is closest
+      const miss = Math.abs(d - nearest);
+      if (miss > orb) continue;
+      const at = _norm360(tp.longitude + nearest);
+      const sep = Math.abs(((at - mp.midpoint + 540) % 360) - 180);
+      hits.push({
+        transit: `${tp.name} ${_signAt(at)} ${_degInSign(at)}°`,
+        midpoint: `${mp.pair} at ${mp.sign} ${mp.degreeInSign}°`,
+        aspect: _DIAL_ASPECTS[Math.round(sep / 45) * 45],
+        orb: miss.toFixed(2),
+        transitPlanet: tp.name,
+        pair: mp.pair,
+      });
+    }
+  });
+  hits.sort((a, b) => parseFloat(a.orb) - parseFloat(b.orb));
+  return {
+    name: chart.meta && chart.meta.name,
+    orbLimit: orb,
+    dial: fold,
+    date: q.date || null,
+    localEasternTime: start.format(),
+    midpointTransits: hits,
+  };
+}
+
 // ── /midpoint-transits/:name — transits aspecting natal midpoints ────────────
 app.get("/midpoint-transits/:name", (req, res) => {
   try {
     const chart = _loadSavedChart(req.params.name);
     if (!chart) return res.status(404).json({ error: `Chart "${req.params.name}" not found` });
+    const q = req.query;
+    if (q.date || q.dial || q.points || q.bodies) {
+      const out = _midpointTransitsExtended(chart, q);
+      return out.error ? res.status(400).json(out) : res.json(out);
+    }
     const orb = parseFloat(req.query.orb) || 2;
     const natalMidpoints = _computeAllMidpoints(chart.planets || []);
     const transitPlanets = _currentPlanetLongitudes();
